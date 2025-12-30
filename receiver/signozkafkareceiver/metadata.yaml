@@ -1,4 +1,4 @@
-type: kafka
+type: signozkafkareceiver
 
 status:
   class: receiver

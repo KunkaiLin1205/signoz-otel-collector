@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/collector/config/configtls"
 
 	"github.com/SigNoz/signoz-otel-collector/internal/kafka/awsmsk"
+	"github.com/SigNoz/signoz-otel-collector/internal/kafka/oauthbearer"
 )
 
 // Authentication defines authentication.
@@ -35,12 +36,13 @@ type SASLConfig struct {
 	Username string `mapstructure:"username"`
 	// Password to be used on authentication
 	Password string `mapstructure:"password"`
-	// SASL Mechanism to be used, possible values are: (PLAIN, AWS_MSK_IAM, SCRAM-SHA-256 or SCRAM-SHA-512).
+	// SASL Mechanism to be used, possible values are: (PLAIN, AWS_MSK_IAM, OAUTHBEARER, SCRAM-SHA-256 or SCRAM-SHA-512).
 	Mechanism string `mapstructure:"mechanism"`
 	// SASL Protocol Version to be used, possible values are: (0, 1). Defaults to 0.
 	Version int `mapstructure:"version"`
 
-	AWSMSK AWSMSKConfig `mapstructure:"aws_msk"`
+	AWSMSK      AWSMSKConfig                   `mapstructure:"aws_msk"`
+	OAuthBearer *oauthbearer.OAuthBearerConfig `mapstructure:"oauthbearer,omitempty"`
 }
 
 // AWSMSKConfig defines the additional SASL authentication
@@ -92,35 +94,82 @@ func configurePlaintext(config PlainTextConfig, saramaConfig *sarama.Config) {
 }
 
 func configureSASL(config SASLConfig, saramaConfig *sarama.Config) error {
-
-	if config.Username == "" {
-		return fmt.Errorf("username have to be provided")
-	}
-
-	if config.Password == "" {
-		return fmt.Errorf("password have to be provided")
-	}
-
 	saramaConfig.Net.SASL.Enable = true
-	saramaConfig.Net.SASL.User = config.Username
-	saramaConfig.Net.SASL.Password = config.Password
 
 	switch config.Mechanism {
+	case "OAUTHBEARER":
+		// OAuth Bearer doesn't require username/password
+		// Use default config if not provided
+		oauthConfig := config.OAuthBearer
+		if oauthConfig == nil {
+			oauthConfig = &oauthbearer.OAuthBearerConfig{}
+		}
+		// Create TokenProvider for OAuth Bearer authentication
+		tokenProvider, err := oauthbearer.NewTokenProvider(*oauthConfig)
+		if err != nil {
+			return fmt.Errorf("failed to create OAuth Bearer token provider: %w", err)
+		}
+		if tokenProvider == nil {
+			return fmt.Errorf("token provider is nil after creation")
+		}
+		// Set TokenProvider first, then Mechanism
+		saramaConfig.Net.SASL.TokenProvider = tokenProvider
+		saramaConfig.Net.SASL.Mechanism = sarama.SASLTypeOAuth
+		// Double-check that TokenProvider is still set
+		if saramaConfig.Net.SASL.TokenProvider == nil {
+			return fmt.Errorf("TokenProvider became nil after setting Mechanism")
+		}
+		// Log successful TokenProvider setup
+		fmt.Printf("[OAUTHBEARER-RECEIVER] TokenProvider created and set successfully. Mechanism: %s, TokenProvider != nil: %v\n",
+			saramaConfig.Net.SASL.Mechanism, saramaConfig.Net.SASL.TokenProvider != nil)
 	case "SCRAM-SHA-512":
+		if config.Username == "" {
+			return fmt.Errorf("username have to be provided")
+		}
+		if config.Password == "" {
+			return fmt.Errorf("password have to be provided")
+		}
+		saramaConfig.Net.SASL.User = config.Username
+		saramaConfig.Net.SASL.Password = config.Password
 		saramaConfig.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient { return &XDGSCRAMClient{HashGeneratorFcn: sha512.New} }
 		saramaConfig.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA512
 	case "SCRAM-SHA-256":
+		if config.Username == "" {
+			return fmt.Errorf("username have to be provided")
+		}
+		if config.Password == "" {
+			return fmt.Errorf("password have to be provided")
+		}
+		saramaConfig.Net.SASL.User = config.Username
+		saramaConfig.Net.SASL.Password = config.Password
 		saramaConfig.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient { return &XDGSCRAMClient{HashGeneratorFcn: sha256.New} }
 		saramaConfig.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA256
 	case "PLAIN":
+		if config.Username == "" {
+			return fmt.Errorf("username have to be provided")
+		}
+		if config.Password == "" {
+			return fmt.Errorf("password have to be provided")
+		}
+		saramaConfig.Net.SASL.User = config.Username
+		saramaConfig.Net.SASL.Password = config.Password
 		saramaConfig.Net.SASL.Mechanism = sarama.SASLTypePlaintext
 	case "AWS_MSK_IAM":
+		// AWS MSK IAM uses username/password for access key/secret key
+		if config.Username == "" {
+			return fmt.Errorf("username have to be provided")
+		}
+		if config.Password == "" {
+			return fmt.Errorf("password have to be provided")
+		}
+		saramaConfig.Net.SASL.User = config.Username
+		saramaConfig.Net.SASL.Password = config.Password
 		saramaConfig.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient {
 			return awsmsk.NewIAMSASLClient(config.AWSMSK.BrokerAddr, config.AWSMSK.Region, saramaConfig.ClientID)
 		}
 		saramaConfig.Net.SASL.Mechanism = awsmsk.Mechanism
 	default:
-		return fmt.Errorf(`invalid SASL Mechanism %q: can be either "PLAIN", "AWS_MSK_IAM", "SCRAM-SHA-256" or "SCRAM-SHA-512"`, config.Mechanism)
+		return fmt.Errorf(`invalid SASL Mechanism %q: can be either "PLAIN", "AWS_MSK_IAM", "OAUTHBEARER", "SCRAM-SHA-256" or "SCRAM-SHA-512"`, config.Mechanism)
 	}
 
 	switch config.Version {

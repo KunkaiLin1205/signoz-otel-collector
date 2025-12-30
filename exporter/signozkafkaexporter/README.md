@@ -41,11 +41,12 @@ The following settings can be optionally configured:
     - `username`: The username to use.
     - `password`: The password to use
   - `sasl`
-    - `username`: The username to use.
-    - `password`: The password to use
-    - `mechanism`: The sasl mechanism to use (SCRAM-SHA-256, SCRAM-SHA-512, AWS_MSK_IAM or PLAIN)
+    - `username`: The username to use (not required for OAUTHBEARER).
+    - `password`: The password to use (not required for OAUTHBEARER).
+    - `mechanism`: The sasl mechanism to use (SCRAM-SHA-256, SCRAM-SHA-512, AWS_MSK_IAM, OAUTHBEARER or PLAIN)
     - `aws_msk.region`: AWS Region in case of AWS_MSK_IAM mechanism
     - `aws_msk.broker_addr`: MSK Broker address in case of AWS_MSK_IAM mechanism
+    - `oauthbearer.scopes`: OAuth2 scopes to request (optional, defaults to cloud-platform scope). Used with OAUTHBEARER mechanism. When running in GKE with workload identity configured, credentials are automatically detected.
   - `tls`
     - `ca_file`: path to the CA cert. For a client this verifies the server certificate. Should
       only be used if `insecure` is set to true.
@@ -98,4 +99,19 @@ exporters:
     brokers:
       - localhost:9092
     protocol_version: 2.0.0
+```
+
+Example configuration with OAuth Bearer authentication (for GKE with workload identity):
+
+```yaml
+exporters:
+  kafka:
+    brokers:
+      - kafka-broker:9092
+    protocol_version: 2.0.0
+    auth:
+      sasl:
+        mechanism: OAUTHBEARER
+        oauthbearer:
+          scopes: []  # Optional, defaults to cloud-platform scope
 ```

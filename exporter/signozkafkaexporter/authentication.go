@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/collector/config/configtls"
 
 	"github.com/SigNoz/signoz-otel-collector/exporter/signozkafkaexporter/internal/awsmsk"
+	"github.com/SigNoz/signoz-otel-collector/internal/kafka/oauthbearer"
 )
 
 // Authentication defines authentication.
@@ -35,10 +36,11 @@ type SASLConfig struct {
 	Username string `mapstructure:"username"`
 	// Password to be used on authentication
 	Password string `mapstructure:"password"`
-	// SASL Mechanism to be used, possible values are: (PLAIN, AWS_MSK_IAM, SCRAM-SHA-256 or SCRAM-SHA-512).
+	// SASL Mechanism to be used, possible values are: (PLAIN, AWS_MSK_IAM, OAUTHBEARER, SCRAM-SHA-256 or SCRAM-SHA-512).
 	Mechanism string `mapstructure:"mechanism"`
 
-	AWSMSK AWSMSKConfig `mapstructure:"aws_msk"`
+	AWSMSK      AWSMSKConfig                   `mapstructure:"aws_msk"`
+	OAuthBearer *oauthbearer.OAuthBearerConfig `mapstructure:"oauthbearer,omitempty"`
 }
 
 // AWSMSKConfig defines the additional SASL authentication
@@ -63,22 +65,29 @@ type KerberosConfig struct {
 
 // ConfigureAuthentication configures authentication in sarama.Config.
 func ConfigureAuthentication(config Authentication, saramaConfig *sarama.Config) error {
-	if config.PlainText != nil {
+	// SASL configuration should take precedence over PlainText
+	// Configure SASL first if present
+	if config.SASL != nil {
+		if err := configureSASL(*config.SASL, saramaConfig); err != nil {
+			return err
+		}
+	} else if config.PlainText != nil {
+		// Only configure PlainText if SASL is not configured
 		configurePlaintext(*config.PlainText, saramaConfig)
 	}
+
 	if config.TLS != nil {
 		if err := configureTLS(*config.TLS, saramaConfig); err != nil {
 			return err
 		}
 	}
-	if config.SASL != nil {
-		if err := configureSASL(*config.SASL, saramaConfig); err != nil {
-			return err
-		}
-	}
 
 	if config.Kerberos != nil {
-		configureKerberos(*config.Kerberos, saramaConfig)
+		// Kerberos should not be configured together with SASL
+		// If both are configured, SASL takes precedence
+		if config.SASL == nil {
+			configureKerberos(*config.Kerberos, saramaConfig)
+		}
 	}
 	return nil
 }
@@ -90,35 +99,84 @@ func configurePlaintext(config PlainTextConfig, saramaConfig *sarama.Config) {
 }
 
 func configureSASL(config SASLConfig, saramaConfig *sarama.Config) error {
-
-	if config.Username == "" {
-		return fmt.Errorf("username have to be provided")
-	}
-
-	if config.Password == "" {
-		return fmt.Errorf("password have to be provided")
-	}
-
 	saramaConfig.Net.SASL.Enable = true
-	saramaConfig.Net.SASL.User = config.Username
-	saramaConfig.Net.SASL.Password = config.Password
 
 	switch config.Mechanism {
+	case "OAUTHBEARER":
+		// OAuth Bearer doesn't require username/password
+		// Use default config if not provided
+		oauthConfig := config.OAuthBearer
+		if oauthConfig == nil {
+			oauthConfig = &oauthbearer.OAuthBearerConfig{}
+		}
+		// Shopify/sarama supports AccessTokenProvider for OAuth Bearer
+		// Create TokenProvider and ensure it's not nil
+		tokenProvider, err := NewTokenProvider(*oauthConfig)
+		if err != nil {
+			return fmt.Errorf("failed to create OAuth Bearer token provider: %w", err)
+		}
+		if tokenProvider == nil {
+			return fmt.Errorf("token provider is nil after creation - this should not happen")
+		}
+		// Set TokenProvider first, then Mechanism
+		// This order is important for sarama's validation
+		saramaConfig.Net.SASL.TokenProvider = tokenProvider
+		saramaConfig.Net.SASL.Mechanism = sarama.SASLTypeOAuth
+		// Double-check that TokenProvider is still set after setting Mechanism
+		if saramaConfig.Net.SASL.TokenProvider == nil {
+			return fmt.Errorf("TokenProvider became nil after setting Mechanism - possible bug in sarama config")
+		}
+		// Log successful TokenProvider creation and setup
+		fmt.Printf("[OAUTHBEARER] TokenProvider created and set successfully. Mechanism: %s, TokenProvider != nil: %v\n",
+			saramaConfig.Net.SASL.Mechanism, saramaConfig.Net.SASL.TokenProvider != nil)
 	case "SCRAM-SHA-512":
+		if config.Username == "" {
+			return fmt.Errorf("username have to be provided")
+		}
+		if config.Password == "" {
+			return fmt.Errorf("password have to be provided")
+		}
+		saramaConfig.Net.SASL.User = config.Username
+		saramaConfig.Net.SASL.Password = config.Password
 		saramaConfig.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient { return &XDGSCRAMClient{HashGeneratorFcn: sha512.New} }
 		saramaConfig.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA512
 	case "SCRAM-SHA-256":
+		if config.Username == "" {
+			return fmt.Errorf("username have to be provided")
+		}
+		if config.Password == "" {
+			return fmt.Errorf("password have to be provided")
+		}
+		saramaConfig.Net.SASL.User = config.Username
+		saramaConfig.Net.SASL.Password = config.Password
 		saramaConfig.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient { return &XDGSCRAMClient{HashGeneratorFcn: sha256.New} }
 		saramaConfig.Net.SASL.Mechanism = sarama.SASLTypeSCRAMSHA256
 	case "PLAIN":
+		if config.Username == "" {
+			return fmt.Errorf("username have to be provided")
+		}
+		if config.Password == "" {
+			return fmt.Errorf("password have to be provided")
+		}
+		saramaConfig.Net.SASL.User = config.Username
+		saramaConfig.Net.SASL.Password = config.Password
 		saramaConfig.Net.SASL.Mechanism = sarama.SASLTypePlaintext
 	case "AWS_MSK_IAM":
+		// AWS MSK IAM uses username/password for access key/secret key
+		if config.Username == "" {
+			return fmt.Errorf("username have to be provided")
+		}
+		if config.Password == "" {
+			return fmt.Errorf("password have to be provided")
+		}
+		saramaConfig.Net.SASL.User = config.Username
+		saramaConfig.Net.SASL.Password = config.Password
 		saramaConfig.Net.SASL.SCRAMClientGeneratorFunc = func() sarama.SCRAMClient {
 			return awsmsk.NewIAMSASLClient(config.AWSMSK.BrokerAddr, config.AWSMSK.Region, saramaConfig.ClientID)
 		}
 		saramaConfig.Net.SASL.Mechanism = awsmsk.Mechanism
 	default:
-		return fmt.Errorf(`invalid SASL Mechanism %q: can be either "PLAIN", "AWS_MSK_IAM", "SCRAM-SHA-256" or "SCRAM-SHA-512"`, config.Mechanism)
+		return fmt.Errorf(`invalid SASL Mechanism %q: can be either "PLAIN", "AWS_MSK_IAM", "OAUTHBEARER", "SCRAM-SHA-256" or "SCRAM-SHA-512"`, config.Mechanism)
 	}
 
 	return nil

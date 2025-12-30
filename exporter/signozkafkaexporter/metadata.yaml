@@ -1,4 +1,4 @@
-type: kafka
+type: signozkafkaexporter
 
 status:
   class: exporter

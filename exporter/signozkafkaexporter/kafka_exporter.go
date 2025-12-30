@@ -160,7 +160,7 @@ func (e *kafkaLogsProducer) Close(context.Context) error {
 	return e.producer.Close()
 }
 
-func newSaramaProducer(config Config) (sarama.SyncProducer, error) {
+func newSaramaProducer(config Config, logger *zap.Logger) (sarama.SyncProducer, error) {
 	c := sarama.NewConfig()
 	// These setting are required by the sarama.SyncProducer implementation.
 	c.Producer.Return.Successes = true
@@ -192,6 +192,20 @@ func newSaramaProducer(config Config) (sarama.SyncProducer, error) {
 		return nil, err
 	}
 
+	// Verify TokenProvider is set if OAuth Bearer is configured
+	if c.Net.SASL.Enable && c.Net.SASL.Mechanism == sarama.SASLTypeOAuth {
+		if c.Net.SASL.TokenProvider == nil {
+			return nil, fmt.Errorf("TokenProvider is nil for OAuth Bearer mechanism")
+		}
+		// Log successful TokenProvider setup for debugging
+		if logger != nil {
+			logger.Info("OAuth Bearer TokenProvider successfully configured",
+				zap.String("mechanism", string(c.Net.SASL.Mechanism)),
+				zap.Bool("sasl_enabled", c.Net.SASL.Enable),
+				zap.Bool("token_provider_set", c.Net.SASL.TokenProvider != nil))
+		}
+	}
+
 	compression, err := saramaProducerCompressionCodec(config.Producer.Compression)
 	if err != nil {
 		return nil, err
@@ -210,7 +224,7 @@ func newMetricsExporter(config Config, set exporter.Settings, marshalers map[str
 	if marshaler == nil {
 		return nil, errUnrecognizedEncoding
 	}
-	producer, err := newSaramaProducer(config)
+	producer, err := newSaramaProducer(config, set.Logger)
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +244,7 @@ func newTracesExporter(config Config, set exporter.Settings, marshalers map[stri
 	if marshaler == nil {
 		return nil, errUnrecognizedEncoding
 	}
-	producer, err := newSaramaProducer(config)
+	producer, err := newSaramaProducer(config, set.Logger)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +261,7 @@ func newLogsExporter(config Config, set exporter.Settings, marshalers map[string
 	if marshaler == nil {
 		return nil, errUnrecognizedEncoding
 	}
-	producer, err := newSaramaProducer(config)
+	producer, err := newSaramaProducer(config, set.Logger)
 	if err != nil {
 		return nil, err
 	}

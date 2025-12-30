@@ -101,6 +101,31 @@ func (cfg *Config) Validate() error {
 		return err
 	}
 
+	// Validate authentication config
+	if cfg.Authentication.SASL != nil {
+		mechanism := cfg.Authentication.SASL.Mechanism
+		// Validate mechanism is one of the supported values
+		validMechanisms := map[string]bool{
+			"PLAIN":         true,
+			"AWS_MSK_IAM":   true,
+			"OAUTHBEARER":   true,
+			"SCRAM-SHA-256": true,
+			"SCRAM-SHA-512": true,
+		}
+		if mechanism != "" && !validMechanisms[mechanism] {
+			return fmt.Errorf("auth.sasl.mechanism should be one of 'PLAIN', 'AWS_MSK_IAM', 'OAUTHBEARER', 'SCRAM-SHA-256' or 'SCRAM-SHA-512'. configured value %q", mechanism)
+		}
+		// For OAUTHBEARER mechanism, username and password are not required
+		if mechanism != "OAUTHBEARER" {
+			if cfg.Authentication.SASL.Username == "" {
+				return fmt.Errorf("auth.sasl.username is required for mechanism %q", mechanism)
+			}
+			if cfg.Authentication.SASL.Password == "" {
+				return fmt.Errorf("auth.sasl.password is required for mechanism %q", mechanism)
+			}
+		}
+	}
+
 	return nil
 }
 
