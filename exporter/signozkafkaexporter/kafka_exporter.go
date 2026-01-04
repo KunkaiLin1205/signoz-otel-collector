@@ -44,18 +44,47 @@ func (e *kafkaTracesProducer) tracesPusher(ctx context.Context, td ptrace.Traces
 	kafkaTopic := fmt.Sprintf("%s_traces", kafkaTopicPrefix)
 	messages, err := e.marshaler.Marshal(td, kafkaTopic)
 	if err != nil {
+		if e.logger != nil {
+			e.logger.Error("Failed to marshal traces", zap.String("topic", kafkaTopic), zap.Error(err))
+		}
 		return consumererror.NewPermanent(err)
 	}
+
+	if e.logger != nil {
+		e.logger.Debug("Sending traces to Kafka",
+			zap.String("topic", kafkaTopic),
+			zap.Int("messageCount", len(messages)),
+			zap.Int("spanCount", td.SpanCount()))
+	}
+
 	err = e.producer.SendMessages(messages)
 	if err != nil {
 		var prodErr sarama.ProducerErrors
 		if errors.As(err, &prodErr) {
 			if len(prodErr) > 0 {
+				if e.logger != nil {
+					e.logger.Error("Failed to deliver traces",
+						zap.String("topic", kafkaTopic),
+						zap.Int("failedCount", len(prodErr)),
+						zap.Int("spanCount", td.SpanCount()),
+						zap.String("error", prodErr[0].Err.Error()))
+				}
 				return kafkaErrors{len(prodErr), prodErr[0].Err.Error()}
 			}
 		}
+		if e.logger != nil {
+			e.logger.Error("Failed to send traces", zap.String("topic", kafkaTopic), zap.Error(err))
+		}
 		return err
 	}
+
+	if e.logger != nil {
+		e.logger.Debug("Successfully sent traces to Kafka",
+			zap.String("topic", kafkaTopic),
+			zap.Int("messageCount", len(messages)),
+			zap.Int("spanCount", td.SpanCount()))
+	}
+
 	return nil
 }
 
@@ -77,18 +106,47 @@ func (e *kafkaMetricsProducer) metricsDataPusher(ctx context.Context, md pmetric
 	kafkaTopic := fmt.Sprintf("%s_metrics", kafkaTopicPrefix)
 	messages, err := e.marshaler.Marshal(md, kafkaTopic)
 	if err != nil {
+		if e.logger != nil {
+			e.logger.Error("Failed to marshal metrics", zap.String("topic", kafkaTopic), zap.Error(err))
+		}
 		return consumererror.NewPermanent(err)
 	}
+
+	if e.logger != nil {
+		e.logger.Debug("Sending metrics to Kafka",
+			zap.String("topic", kafkaTopic),
+			zap.Int("messageCount", len(messages)),
+			zap.Int("metricCount", md.MetricCount()))
+	}
+
 	err = e.producer.SendMessages(messages)
 	if err != nil {
 		var prodErr sarama.ProducerErrors
 		if errors.As(err, &prodErr) {
 			if len(prodErr) > 0 {
+				if e.logger != nil {
+					e.logger.Error("Failed to deliver metrics",
+						zap.String("topic", kafkaTopic),
+						zap.Int("failedCount", len(prodErr)),
+						zap.Int("metricCount", md.MetricCount()),
+						zap.String("error", prodErr[0].Err.Error()))
+				}
 				return kafkaErrors{len(prodErr), prodErr[0].Err.Error()}
 			}
 		}
+		if e.logger != nil {
+			e.logger.Error("Failed to send metrics", zap.String("topic", kafkaTopic), zap.Error(err))
+		}
 		return err
 	}
+
+	if e.logger != nil {
+		e.logger.Debug("Successfully sent metrics to Kafka",
+			zap.String("topic", kafkaTopic),
+			zap.Int("messageCount", len(messages)),
+			zap.Int("metricCount", md.MetricCount()))
+	}
+
 	return nil
 }
 
@@ -107,24 +165,57 @@ type kafkaLogsProducer struct {
 func (e *kafkaLogsProducer) logsDataPusher(ctx context.Context, ld plog.Logs) error {
 	e.normalizeLogData(&ld)
 
-	kafkaTopicPrefix := getKafkaTopicPrefixFromClientMetadata(client.FromContext(ctx).Metadata)
-
-	kafkaTopic := fmt.Sprintf("%s_logs", kafkaTopicPrefix)
+	var kafkaTopic string
+	// If topic is configured, use it directly; otherwise, generate from client metadata
+	if e.topic != "" {
+		kafkaTopic = e.topic
+	} else {
+		kafkaTopicPrefix := getKafkaTopicPrefixFromClientMetadata(client.FromContext(ctx).Metadata)
+		kafkaTopic = fmt.Sprintf("%s_logs", kafkaTopicPrefix)
+	}
 	messages, err := e.marshaler.Marshal(ld, kafkaTopic)
 	if err != nil {
+		if e.logger != nil {
+			e.logger.Error("Failed to marshal logs", zap.String("topic", kafkaTopic), zap.Error(err))
+		}
 		return consumererror.NewPermanent(err)
 	}
+
+	if e.logger != nil {
+		e.logger.Debug("Sending logs to Kafka",
+			zap.String("topic", kafkaTopic),
+			zap.Int("messageCount", len(messages)),
+			zap.Int("logCount", ld.LogRecordCount()))
+	}
+
 	err = e.producer.SendMessages(messages)
 	if err != nil {
 		var prodErr sarama.ProducerErrors
 		if errors.As(err, &prodErr) {
 			if len(prodErr) > 0 {
-				e.logger.Error("Failed to deliver messages", zap.String("topic", kafkaTopic), zap.Int("logCount", ld.LogRecordCount()), zap.String("error", prodErr[0].Err.Error()))
+				if e.logger != nil {
+					e.logger.Error("Failed to deliver logs",
+						zap.String("topic", kafkaTopic),
+						zap.Int("failedCount", len(prodErr)),
+						zap.Int("logCount", ld.LogRecordCount()),
+						zap.String("error", prodErr[0].Err.Error()))
+				}
 				return kafkaErrors{len(prodErr), prodErr[0].Err.Error()}
 			}
 		}
+		if e.logger != nil {
+			e.logger.Error("Failed to send logs", zap.String("topic", kafkaTopic), zap.Error(err))
+		}
 		return err
 	}
+
+	if e.logger != nil {
+		e.logger.Debug("Successfully sent logs to Kafka",
+			zap.String("topic", kafkaTopic),
+			zap.Int("messageCount", len(messages)),
+			zap.Int("logCount", ld.LogRecordCount()))
+	}
+
 	return nil
 }
 
@@ -214,27 +305,66 @@ func newSaramaProducer(config Config, logger *zap.Logger) (sarama.SyncProducer, 
 
 	producer, err := sarama.NewSyncProducer(config.Brokers, c)
 	if err != nil {
+		if logger != nil {
+			logger.Error("Failed to create Sarama SyncProducer",
+				zap.Strings("brokers", config.Brokers),
+				zap.Error(err),
+				zap.Bool("sasl_enabled", c.Net.SASL.Enable),
+				zap.String("sasl_mechanism", string(c.Net.SASL.Mechanism)))
+		}
 		return nil, err
 	}
+
+	if logger != nil {
+		logger.Info("Sarama SyncProducer created successfully",
+			zap.Strings("brokers", config.Brokers),
+			zap.Bool("sasl_enabled", c.Net.SASL.Enable),
+			zap.String("sasl_mechanism", string(c.Net.SASL.Mechanism)),
+			zap.String("compression", config.Producer.Compression))
+	}
+
 	return producer, nil
 }
 
 func newMetricsExporter(config Config, set exporter.Settings, marshalers map[string]MetricsMarshaler) (*kafkaMetricsProducer, error) {
 	marshaler := marshalers[config.Encoding]
 	if marshaler == nil {
+		if set.Logger != nil {
+			set.Logger.Error("Unrecognized encoding for metrics exporter", zap.String("encoding", config.Encoding))
+		}
 		return nil, errUnrecognizedEncoding
 	}
+
+	if set.Logger != nil {
+		set.Logger.Info("Creating Kafka metrics exporter",
+			zap.Strings("brokers", config.Brokers),
+			zap.String("topic", config.Topic),
+			zap.String("encoding", config.Encoding))
+	}
+
 	producer, err := newSaramaProducer(config, set.Logger)
 	if err != nil {
+		if set.Logger != nil {
+			set.Logger.Error("Failed to create Kafka metrics exporter", zap.Error(err))
+		}
 		return nil, err
 	}
 
-	return &kafkaMetricsProducer{
+	exp := &kafkaMetricsProducer{
 		producer:  producer,
 		topic:     config.Topic,
 		marshaler: marshaler,
 		logger:    set.Logger,
-	}, nil
+	}
+
+	if set.Logger != nil {
+		set.Logger.Info("Kafka metrics exporter created successfully",
+			zap.Strings("brokers", config.Brokers),
+			zap.String("topic", config.Topic),
+			zap.String("encoding", config.Encoding))
+	}
+
+	return exp, nil
 
 }
 
@@ -242,35 +372,82 @@ func newMetricsExporter(config Config, set exporter.Settings, marshalers map[str
 func newTracesExporter(config Config, set exporter.Settings, marshalers map[string]TracesMarshaler) (*kafkaTracesProducer, error) {
 	marshaler := marshalers[config.Encoding]
 	if marshaler == nil {
+		if set.Logger != nil {
+			set.Logger.Error("Unrecognized encoding for traces exporter", zap.String("encoding", config.Encoding))
+		}
 		return nil, errUnrecognizedEncoding
 	}
+
+	if set.Logger != nil {
+		set.Logger.Info("Creating Kafka traces exporter",
+			zap.Strings("brokers", config.Brokers),
+			zap.String("topic", config.Topic),
+			zap.String("encoding", config.Encoding))
+	}
+
 	producer, err := newSaramaProducer(config, set.Logger)
 	if err != nil {
+		if set.Logger != nil {
+			set.Logger.Error("Failed to create Kafka traces exporter", zap.Error(err))
+		}
 		return nil, err
 	}
-	return &kafkaTracesProducer{
+
+	exp := &kafkaTracesProducer{
 		producer:  producer,
 		topic:     config.Topic,
 		marshaler: marshaler,
 		logger:    set.Logger,
-	}, nil
+	}
+
+	if set.Logger != nil {
+		set.Logger.Info("Kafka traces exporter created successfully",
+			zap.Strings("brokers", config.Brokers),
+			zap.String("topic", config.Topic),
+			zap.String("encoding", config.Encoding))
+	}
+
+	return exp, nil
 }
 
 func newLogsExporter(config Config, set exporter.Settings, marshalers map[string]LogsMarshaler) (*kafkaLogsProducer, error) {
 	marshaler := marshalers[config.Encoding]
 	if marshaler == nil {
+		if set.Logger != nil {
+			set.Logger.Error("Unrecognized encoding for logs exporter", zap.String("encoding", config.Encoding))
+		}
 		return nil, errUnrecognizedEncoding
 	}
+
+	if set.Logger != nil {
+		set.Logger.Info("Creating Kafka logs exporter",
+			zap.Strings("brokers", config.Brokers),
+			zap.String("topic", config.Topic),
+			zap.String("encoding", config.Encoding))
+	}
+
 	producer, err := newSaramaProducer(config, set.Logger)
 	if err != nil {
+		if set.Logger != nil {
+			set.Logger.Error("Failed to create Kafka logs exporter", zap.Error(err))
+		}
 		return nil, err
 	}
 
-	return &kafkaLogsProducer{
+	exp := &kafkaLogsProducer{
 		producer:  producer,
 		topic:     config.Topic,
 		marshaler: marshaler,
 		logger:    set.Logger,
-	}, nil
+	}
+
+	if set.Logger != nil {
+		set.Logger.Info("Kafka logs exporter created successfully",
+			zap.Strings("brokers", config.Brokers),
+			zap.String("topic", config.Topic),
+			zap.String("encoding", config.Encoding))
+	}
+
+	return exp, nil
 
 }
